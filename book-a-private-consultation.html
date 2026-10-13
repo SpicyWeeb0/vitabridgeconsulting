@@ -132,8 +132,8 @@
 
           <!-- Anti-spam honeypot: hidden from real users; submissions that fill it are silently rejected -->
           <div class="hp-field" aria-hidden="true">
-            <label>Company website (leave this field empty)
-              <input type="text" name="company_website" tabindex="-1" autocomplete="off" />
+            <label>Leave this field empty
+              <input type="text" name="hp_ref" tabindex="-1" autocomplete="off" data-lpignore="true" data-1p-ignore="true" />
             </label>
           </div>
 
@@ -237,6 +237,7 @@
           </div>
 
           <div class="form-submit-row">
+            <p class="form-error" role="alert" hidden>We could not send your request just now. Please check your connection and try again, or email us directly at <a href="mailto:info@vitabridgeconsulting.net">info@vitabridgeconsulting.net</a>.</p>
             <button type="submit" class="btn btn-primary">Confirm Booking</button>
           </div>
         </form>

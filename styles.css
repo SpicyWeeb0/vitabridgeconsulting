@@ -3420,6 +3420,19 @@ fieldset.form-field label input[type="number"] {
   .vb-cc-actions { justify-content: flex-end; }
 }
 
+/* Inline error shown when a form submission could not be delivered */
+.form-error {
+  margin: 0 0 1rem;
+  padding: 0.85rem 1rem;
+  border: 1px solid #b3261e;
+  border-radius: 6px;
+  background: rgba(179, 38, 30, 0.08);
+  color: #8c1d18;
+  font-size: 0.95rem;
+  line-height: 1.5;
+}
+.form-error a { color: inherit; text-decoration: underline; }
+
 /* Anti-spam honeypot field — visually removed for humans but still present in the DOM
    so naive bots fill it. Deliberately NOT display:none (many bots skip those). */
 .hp-field {

@@ -16,17 +16,28 @@ const N8N = {
   form:    N8N_BASE ? N8N_BASE + "/vb-form"     : "",
   contact: N8N_BASE ? N8N_BASE + "/vb-contact"  : "",
   booking: N8N_BASE ? N8N_BASE + "/vb-booking"  : "",
+  quarantine: N8N_BASE ? N8N_BASE + "/vb-quarantine" : "",
 };
-// Fire-and-forget POST; never blocks the UI and never throws to the caller.
+// POST to an n8n webhook. Resolves true only if n8n answered 2xx; retries once on
+// network failure/timeout/5xx so a flaky connection doesn't silently lose a request.
 function n8nPost(url, data) {
-  if (!url) return Promise.resolve();
-  return fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(data),
-    keepalive: true,
-    mode: "cors",
-  }).catch((err) => { if (window.console) console.warn("n8n post failed:", err); });
+  if (!url) return Promise.resolve(false);
+  const attempt = () => {
+    const ctl = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = ctl ? setTimeout(() => ctl.abort(), 12000) : null;
+    return fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+      keepalive: true,
+      mode: "cors",
+      signal: ctl ? ctl.signal : undefined,
+    })
+      .then((r) => r.ok)
+      .catch((err) => { if (window.console) console.warn("n8n post failed:", err); return false; })
+      .then((ok) => { if (timer) clearTimeout(timer); return ok; });
+  };
+  return attempt().then((ok) => (ok ? true : new Promise((res) => setTimeout(res, 1500)).then(attempt)));
 }
 
 /* ============================
@@ -760,7 +771,7 @@ if (forgotPassword) {
    Show the thank-you state on submit. No backend wired up yet.
 
    Anti-spam hardening (all client-side until a backend exists):
-     1. Honeypot  — the hidden `company_website` field must stay empty.
+     1. Honeypot  — the hidden `hp_ref` field must stay empty.
      2. Timing    — a real person takes >3s to fill a multi-step form; bots submit instantly.
      3. Origin    — only accept submissions served from our own known hosts.
    When a real backend is wired up, run guardLeadForm()'s checks server-side too —
@@ -778,7 +789,7 @@ if (forgotPassword) {
 
   function isSpam(form, loadedAt) {
     // 1. Honeypot tripped
-    const hp = form.querySelector('input[name="company_website"]');
+    const hp = form.querySelector('input[name="hp_ref"]');
     if (hp && hp.value.trim() !== "") return "honeypot";
     // 2. Submitted impossibly fast
     if (Date.now() - loadedAt < MIN_FILL_MS) return "too-fast";
@@ -793,41 +804,62 @@ if (forgotPassword) {
     const thankYou = document.getElementById("thankYou");
     if (!form || !thankYou) return;
     const loadedAt = Date.now(); // when this form became available to the user
-    form.addEventListener("submit", (e) => {
-      e.preventDefault();
-
-      const reason = isSpam(form, loadedAt);
-      if (reason) {
-        // Silently drop: don't tell the bot why, don't process. Show the same
-        // thank-you so automated probes can't distinguish accept from reject.
-        if (window.console) console.warn("Submission blocked:", reason);
-        form.reset();
-      } else {
-        // Real submission → n8n webhook (creates/updates the client's Notion row).
-        const sourceMap = {
-          eligibilityForm: "eligibility",
-          consultationForm: "consultation",
-          programOverviewForm: "program-overview",
-        };
-        const data = Object.fromEntries(new FormData(form).entries());
-        delete data.company_website; // honeypot — never forward it
-        data.source = sourceMap[id] || "form";
-        // Route each form to its workflow:
-        //   eligibility  → WF3 (contact auto-reply + escalate)
-        //   consultation → WF4 (booking calendar + .ics)
-        //   program-overview → WF2 (forms-to-notion)
-        const endpointMap = {
-          eligibilityForm: N8N.contact,
-          consultationForm: N8N.booking,
-          programOverviewForm: N8N.form,
-        };
-        const endpoint = endpointMap[id] || N8N.form;
-        n8nPost(endpoint, data); // fire-and-forget; UI proceeds regardless
-      }
-
+    const errorBox = form.querySelector(".form-error");
+    const submitBtn = form.querySelector('button[type="submit"]');
+    const showThanks = () => {
       form.setAttribute("hidden", "");
       thankYou.removeAttribute("hidden");
       thankYou.scrollIntoView({ behavior: "smooth", block: "start" });
+    };
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (submitBtn && submitBtn.disabled) return; // already sending
+      if (errorBox) errorBox.setAttribute("hidden", "");
+
+      const sourceMap = {
+        eligibilityForm: "eligibility",
+        consultationForm: "consultation",
+        programOverviewForm: "program-overview",
+      };
+      // Route each form to its workflow:
+      //   eligibility  → WF3 (contact auto-reply + escalate)
+      //   consultation → WF4 (booking calendar + .ics)
+      //   program-overview → WF2 (forms-to-notion)
+      const endpointMap = {
+        eligibilityForm: N8N.contact,
+        consultationForm: N8N.booking,
+        programOverviewForm: N8N.form,
+      };
+      const data = Object.fromEntries(new FormData(form).entries());
+      delete data.hp_ref; // honeypot — never forward it
+      data.source = sourceMap[id] || "form";
+
+      const reason = isSpam(form, loadedAt);
+      if (reason) {
+        // Looks like a bot, but never discard silently: a real person whose browser
+        // autofilled the honeypot or who filled the form very fast would vanish.
+        // Park it in a quarantine row + alert email so a human can review it.
+        // The visitor sees the normal thank-you so bots can't tell they were flagged.
+        if (window.console) console.warn("Submission quarantined:", reason);
+        if (reason !== "bad-origin") {
+          n8nPost(N8N.quarantine, Object.assign({ quarantineReason: reason, form: id }, data));
+        }
+        form.reset();
+        showThanks();
+        return;
+      }
+
+      // Real submission → n8n webhook (creates/updates the client's Notion row).
+      // Only show the thank-you once n8n has actually accepted it.
+      if (submitBtn) submitBtn.disabled = true;
+      n8nPost(endpointMap[id] || N8N.form, data).then((ok) => {
+        if (submitBtn) submitBtn.disabled = false;
+        if (ok) { showThanks(); return; }
+        if (errorBox) {
+          errorBox.removeAttribute("hidden");
+          errorBox.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+      });
     });
   });
 })();
